@@ -67,7 +67,16 @@ class OpenFileTable:
                 return (fd, entry)
         return None
 
-    def open(self, path: str, attr: int, start_block: int, length: int, mode: int) -> Optional[int]:
+    def open(
+        self,
+        path: str,
+        attr: int,
+        start_block: int,
+        length: int,
+        mode: int,
+        write_dnum: Optional[int] = None,
+        write_bnum: Optional[int] = None,
+    ) -> Optional[int]:
         """
         打开文件，添加到表中
 
@@ -77,6 +86,8 @@ class OpenFileTable:
             start_block: 起始块号
             length: 文件长度（字节数）
             mode: 打开模式 (0=读, 1=写)
+            write_dnum: 写指针块号（可选，默认为起始块号）
+            write_bnum: 写指针块内偏移（可选，默认为0）
 
         Returns:
             文件描述符，如果表满则返回 None
@@ -94,6 +105,12 @@ class OpenFileTable:
         fd = self.next_fd
         self.next_fd += 1
 
+        # 写指针默认值：起始块号和偏移0
+        if write_dnum is None:
+            write_dnum = start_block
+        if write_bnum is None:
+            write_bnum = 0
+
         entry = OpenFileEntry(
             path=path,
             attr=attr,
@@ -102,8 +119,8 @@ class OpenFileTable:
             mode=mode,
             read_dnum=start_block,
             read_bnum=0,
-            write_dnum=start_block,
-            write_bnum=0,
+            write_dnum=write_dnum,
+            write_bnum=write_bnum,
         )
 
         self.files[fd] = entry

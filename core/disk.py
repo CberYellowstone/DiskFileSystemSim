@@ -12,6 +12,7 @@ from .constants import (
     EMPTY_ENTRY_MARKER,
     ENTRIES_PER_BLOCK,
     ENTRY_SIZE,
+    FAT_BAD_MAX,
     FAT_BLOCK_COUNT,
     FAT_END,
     FAT_FREE,
@@ -74,6 +75,12 @@ class VirtualDisk:
         # 块 2 是根目录，标记为 FAT_END
         self.data[2] = FAT_END
         # 块 3-127 初始为空闲 (FAT_FREE = 0)，已经是0了
+
+        # 标记坏块 (第23块和第49块)
+        # 参见指导书: "假设实验中模拟磁盘的第23块和第49块已经损坏，
+        # 则在文件分配表的第23项和第49项写入'254'表示该盘块损坏不能使用"
+        self.data[23] = FAT_BAD_MAX  # 254
+        self.data[49] = FAT_BAD_MAX  # 254
 
         # 初始化根目录 (块2)
         # 将所有目录项标记为空 (第一个字节设为 '$')

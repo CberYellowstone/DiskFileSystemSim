@@ -5,6 +5,7 @@
 
 import os
 import sys
+import tkinter as tk
 
 # 确保可以导入项目模块
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -87,6 +88,11 @@ class MainWindow(ctk.CTk):
 
         ctk.CTkButton(self.menu_frame, text="保存", width=80, command=self._save_disk).pack(side="left", padx=5)
 
+        # 坏块管理
+        ctk.CTkButton(
+            self.menu_frame, text="模拟坏块", width=90, command=self._show_badblock_dialog, fg_color="#e74c3c", hover_color="#c0392b"
+        ).pack(side="left", padx=5)
+
         # 当前目录显示
         self.current_dir_label = ctk.CTkLabel(self.menu_frame, text="当前目录: /", font=ctk.CTkFont(size=14))
         self.current_dir_label.pack(side="right", padx=20)
@@ -121,8 +127,11 @@ class MainWindow(ctk.CTk):
 
         ctk.CTkLabel(self.disk_frame, text="磁盘块视图 (16×8)", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=5)
 
-        self.disk_canvas = ctk.CTkCanvas(self.disk_frame, width=520, height=280, bg="#2b2b2b", highlightthickness=0)
-        self.disk_canvas.pack(padx=10, pady=10)
+        # 使用标准 tkinter Canvas，设置为自动扩展填充可用空间
+        self.disk_canvas = tk.Canvas(self.disk_frame, bg="#2b2b2b", highlightthickness=0)
+        self.disk_canvas.pack(fill="both", expand=True, padx=10, pady=10)
+        # 绑定 Canvas 大小变化事件，以便在窗口调整时重新绘制
+        self.disk_canvas.bind("<Configure>", lambda e: self._draw_disk_view())
 
         # 图例
         self.legend_frame = ctk.CTkFrame(self.disk_frame)
@@ -132,9 +141,9 @@ class MainWindow(ctk.CTk):
         for text, color in legends:
             f = ctk.CTkFrame(self.legend_frame)
             f.pack(side="left", padx=10)
-            canvas = ctk.CTkCanvas(f, width=20, height=20, bg="#2b2b2b", highlightthickness=0)
-            canvas.create_rectangle(2, 2, 18, 18, fill=color, outline="")
-            canvas.pack(side="left")
+            legend_canvas = tk.Canvas(f, width=20, height=20, bg="#2b2b2b", highlightthickness=0)
+            legend_canvas.create_rectangle(2, 2, 18, 18, fill=color, outline="")
+            legend_canvas.pack(side="left")
             ctk.CTkLabel(f, text=text, font=ctk.CTkFont(size=12)).pack(side="left", padx=5)
 
         # 已打开文件表
@@ -175,17 +184,44 @@ class MainWindow(ctk.CTk):
         """绘制磁盘块视图"""
         self.disk_canvas.delete("all")
 
-        block_size = 30
-        padding = 5
         cols = 16
         rows = 8
+        padding = 5
+
+        # 获取 Canvas 的实际可用大小
+        canvas_width = self.disk_canvas.winfo_width()
+        canvas_height = self.disk_canvas.winfo_height()
+
+        # 如果 Canvas 尚未完成布局，使用默认值
+        if canvas_width <= 1 or canvas_height <= 1:
+            return
+
+        # 计算每个块的大小，使其能够填满可用空间
+        available_width = canvas_width - 20  # 左右各留 10 像素边距
+        available_height = canvas_height - 20  # 上下各留 10 像素边距
+
+        block_with_padding_w = available_width / cols
+        block_with_padding_h = available_height / rows
+
+        # 为保持正方形块，取较小值
+        block_with_padding = min(block_with_padding_w, block_with_padding_h)
+        block_size = max(block_with_padding - padding, 10)  # 确保块至少有 10 像素
+
+        # 计算起始偏移量，使网格居中
+        total_width = cols * (block_size + padding)
+        total_height = rows * (block_size + padding)
+        offset_x = (canvas_width - total_width) / 2
+        offset_y = (canvas_height - total_height) / 2
+
+        # 根据块大小动态设置字体
+        font_size = max(int(block_size / 3.5), 6)
 
         for i in range(TOTAL_BLOCKS):
             row = i // cols
             col = i % cols
 
-            x1 = col * (block_size + padding) + 10
-            y1 = row * (block_size + padding) + 10
+            x1 = col * (block_size + padding) + offset_x
+            y1 = row * (block_size + padding) + offset_y
             x2 = x1 + block_size
             y2 = y1 + block_size
 
@@ -201,8 +237,42 @@ class MainWindow(ctk.CTk):
             else:
                 color = "#2ecc71"
 
-            self.disk_canvas.create_rectangle(x1, y1, x2, y2, fill=color, outline="#444")
-            self.disk_canvas.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=str(i), fill="white", font=("Arial", 8))
+            # 绑定点击事件用于右键菜单
+            tag_id = f"block_{i}"
+            self.disk_canvas.create_rectangle(x1, y1, x2, y2, fill=color, outline="#444", tags=(tag_id,))
+            self.disk_canvas.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=str(i), fill="white", font=("Arial", font_size), tags=(tag_id,))
+
+            # 绑定右键事件（Windows上通常是Button-3）
+            self.disk_canvas.tag_bind(tag_id, "<Button-3>", lambda e, b=i: self._show_context_menu(e, b))
+
+    def _show_context_menu(self, event, block_num):
+        """显示右键菜单"""
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(
+            label=f"块 {block_num} 信息", command=lambda: self._append_output(f"块 {block_num}: FAT={self.disk.get_fat_entry(block_num)}")
+        )
+        menu.add_separator()
+
+        if self.fat.is_free(block_num):
+            menu.add_command(label="标记为坏块", command=lambda: self._mark_bad_block(block_num))
+        elif self.fat.is_bad(block_num):
+            menu.add_command(label="清除坏块标记", command=lambda: self._clear_bad_block(block_num))
+
+        menu.post(event.x_root, event.y_root)
+
+    def _mark_bad_block(self, block_num):
+        if 3 <= block_num < 128:
+            self.fat.mark_bad(block_num)
+            self.disk.save()
+            self._append_output(f"块 {block_num} 已标记为坏块")
+            self._refresh_all()
+
+    def _clear_bad_block(self, block_num):
+        if 3 <= block_num < 128:
+            self.disk.set_fat_entry(block_num, 0)
+            self.disk.save()
+            self._append_output(f"块 {block_num} 已恢复为空闲")
+            self._refresh_all()
 
     def _refresh_tree(self):
         """刷新目录树"""
@@ -330,12 +400,44 @@ class MainWindow(ctk.CTk):
             elif cmd == "pwd":
                 success, msg = True, self.dir_mgr.get_current_dir()
             elif cmd == "help":
-                success, msg = True, "md rd dir cd create delete open close read write type change format pwd help"
+                success, msg = True, "md rd dir cd create delete open close read write type change format markbad clearbad pwd help"
             elif cmd == "clear":
                 self.console_output.configure(state="normal")
                 self.console_output.delete("1.0", "end")
                 self.console_output.configure(state="disabled")
                 return ""
+            # 坏块管理命令
+            elif cmd == "markbad":
+                if args:
+                    try:
+                        block_num = int(args[0])
+                        if 3 <= block_num < 128:
+                            if self.fat.is_free(block_num):
+                                self.fat.mark_bad(block_num)
+                                self.disk.save()
+                                success, msg = True, f"块 {block_num} 已标记为坏块"
+                            else:
+                                success, msg = False, f"块 {block_num} 不是空闲块"
+                        else:
+                            success, msg = False, "块号必须在 3-127 范围内"
+                    except ValueError:
+                        success, msg = False, "无效的块号"
+                else:
+                    success, msg = False, "用法: markbad <块号>"
+            elif cmd == "clearbad":
+                if args:
+                    try:
+                        block_num = int(args[0])
+                        if 3 <= block_num < 128:
+                            self.disk.set_fat_entry(block_num, 0)
+                            self.disk.save()
+                            success, msg = True, f"块 {block_num} 已恢复为空闲"
+                        else:
+                            success, msg = False, "块号必须在 3-127 范围内"
+                    except ValueError:
+                        success, msg = False, "无效的块号"
+                else:
+                    success, msg = False, "用法: clearbad <块号>"
             else:
                 success, msg = False, f"未知命令: {cmd}"
 
@@ -358,6 +460,41 @@ class MainWindow(ctk.CTk):
         """保存磁盘"""
         self.disk.save()
         self._append_output("磁盘已保存")
+
+    def _show_badblock_dialog(self):
+        """显示坏块管理对话框"""
+        dialog = ctk.CTkInputDialog(text="输入要标记为坏块的块号 (3-127):\n(输入块号标记坏块，输入 clear:块号 清除坏块)", title="坏块管理")
+        result = dialog.get_input()
+        if result:
+            result = result.strip()
+            if result.startswith("clear:"):
+                # 清除坏块
+                try:
+                    block_num = int(result[6:])
+                    if 3 <= block_num < 128:
+                        self.disk.set_fat_entry(block_num, 0)  # 设为空闲
+                        self.disk.save()
+                        self._append_output(f"块 {block_num} 已从坏块恢复为空闲")
+                    else:
+                        self._append_output("块号必须在 3-127 范围内")
+                except ValueError:
+                    self._append_output("无效的块号")
+            else:
+                # 标记坏块
+                try:
+                    block_num = int(result)
+                    if 3 <= block_num < 128:
+                        if self.fat.is_free(block_num):
+                            self.fat.mark_bad(block_num)
+                            self.disk.save()
+                            self._append_output(f"块 {block_num} 已标记为坏块")
+                        else:
+                            self._append_output(f"块 {block_num} 不是空闲块，无法标记为坏块")
+                    else:
+                        self._append_output("块号必须在 3-127 范围内")
+                except ValueError:
+                    self._append_output("无效的块号")
+        self._refresh_all()
 
 
 if __name__ == "__main__":

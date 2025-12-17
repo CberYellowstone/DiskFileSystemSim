@@ -164,6 +164,17 @@ class DirectoryManager:
             ext = ""
         return (name, ext)
 
+    def _is_valid_name(self, filename: str) -> bool:
+        """
+        检查文件名是否合法
+        合法字符：字母、数字
+        特殊字符：$ . / (用于系统内部，用户输入通常不应包含)
+        但这里只要检查是否包含这两类以外的字符
+        """
+        # 移除允许的分隔符进行检查
+        check_str = filename.replace(NAME_EXT_SEPARATOR, "").replace(PATH_SEPARATOR, "")
+        return check_str.isalnum()
+
     def _get_parent_and_name(self, path: str) -> Tuple[str, str]:
         """
         从路径中获取父目录路径和文件/目录名
@@ -321,13 +332,14 @@ class DirectoryManager:
 
         return None
 
-    def create_entry(self, path: str, is_dir: bool = False) -> bool:
+    def create_entry(self, path: str, is_dir: bool = False, attr: Optional[int] = None) -> bool:
         """
         创建文件或目录
 
         Args:
             path: 绝对路径
             is_dir: 是否为目录
+            attr: 可选，指定文件属性（如果为 None，则根据 is_dir 自动设置）
 
         Returns:
             是否创建成功
@@ -336,6 +348,11 @@ class DirectoryManager:
         parent_path, name = self._get_parent_and_name(abs_path)
 
         if not name:
+            return False
+
+        # 校验文件名
+        if not self._is_valid_name(name):
+            print(f"无效文件名: {name} (只能包含字母和数字)")
             return False
 
         # 检查是否已存在
@@ -379,9 +396,13 @@ class DirectoryManager:
 
         # 创建目录项
         parsed_name, parsed_ext = self._parse_name(name)
-        attr = ATTR_DIRECTORY if is_dir else ATTR_NORMAL
+        # 如果没有指定属性，根据 is_dir 自动设置
+        if attr is None:
+            attr = ATTR_DIRECTORY if is_dir else ATTR_NORMAL
 
-        new_entry = DirectoryEntry(name=parsed_name, ext=parsed_ext, attr=attr, start_block=new_block, length=1 if is_dir else 0)
+        # 目录的长度位置填写 0 (参见指导书: "目录起始盘块号后1字节填写0")
+        # 文件的长度初始也为 0，在写入内容后更新
+        new_entry = DirectoryEntry(name=parsed_name, ext=parsed_ext, attr=attr, start_block=new_block, length=0)
 
         # 写入目录项
         self._write_directory_entry(parent_block, empty_index, new_entry)

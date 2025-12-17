@@ -47,25 +47,43 @@ class FileOperations:
         self.oft = open_file_table
         self.buffer = buffer_manager
 
-    def create(self, path: str) -> Tuple[bool, str]:
+    def create(self, path: str, attr: int = ATTR_NORMAL) -> Tuple[bool, str]:
         """
         创建文件
 
         Args:
             path: 文件路径
+            attr: 文件属性 (默认为普通文件)
 
         Returns:
             (成功标志, 消息)
         """
+        # 检查属性：只读文件不能建立 (题目要求)
+        if attr & ATTR_READONLY:
+            return (False, "不能创建只读文件")
+
         abs_path = self.dir_mgr.resolve_path(path)
 
         # 检查是否已存在
         if self.dir_mgr.find_entry(abs_path) is not None:
             return (False, f"文件已存在: {abs_path}")
 
-        # 创建文件
-        if self.dir_mgr.create_entry(abs_path, is_dir=False):
-            return (True, f"文件创建成功: {abs_path}")
+        # 创建文件 (使用指定属性)
+        if self.dir_mgr.create_entry(abs_path, is_dir=False, attr=attr):
+            # 题目要求：建立文件后自动填写已打开文件表
+            entry = self.dir_mgr.find_entry(abs_path)
+            if entry:
+                # 新创建的文件，写指针在起始位置
+                self.oft.open(
+                    path=abs_path,
+                    attr=entry.attr,
+                    start_block=entry.start_block,
+                    length=0,
+                    mode=OPEN_MODE_WRITE,
+                    write_dnum=entry.start_block,
+                    write_bnum=0,
+                )
+            return (True, f"文件创建成功并已打开: {abs_path}")
         else:
             return (False, "创建文件失败，可能是磁盘空间不足或父目录不存在")
 
@@ -120,9 +138,13 @@ class FileOperations:
         if entry.is_directory():
             return (False, "不能打开目录")
 
-        # 检查是否已打开
+        # 检查是否已打开 (题目要求：若文件已经打开则不需要填写已打开文件表，直接返回成功)
         if self.oft.is_open(abs_path):
-            return (False, f"文件已打开: {abs_path}")
+            result = self.oft.get_by_path(abs_path)
+            if result:
+                fd, _ = result
+                return (True, f"文件已打开 (fd={fd}): {abs_path}")
+            return (True, f"文件已打开: {abs_path}")
 
         # 检查权限
         open_mode = OPEN_MODE_READ if mode == "r" else OPEN_MODE_WRITE
@@ -131,10 +153,36 @@ class FileOperations:
 
         # 计算文件长度（字节数）
         chain = self.fat.get_chain(entry.start_block)
-        length_bytes = entry.length * BLOCK_SIZE  # 假设 entry.length 是块数
+        length_bytes = entry.length * BLOCK_SIZE  # entry.length 是块数
 
-        # 打开文件
-        fd = self.oft.open(path=abs_path, attr=entry.attr, start_block=entry.start_block, length=length_bytes, mode=open_mode)
+        # 计算写指针位置：定位到文件内容末尾以支持追加写入
+        # 由于目录项只存储块数，需要扫描最后一块来确定精确的字节偏移
+        write_dnum = entry.start_block
+        write_bnum = 0
+
+        if chain:
+            last_block = chain[-1]
+            block_data = self.disk.read_block(last_block)
+            # 查找第一个 \0 (文件结束符) 的位置
+            eof_pos = block_data.find(b"\x00")
+            if eof_pos == -1:
+                # 整块都是有效数据，写指针指向块末尾
+                write_dnum = last_block
+                write_bnum = BLOCK_SIZE
+            else:
+                write_dnum = last_block
+                write_bnum = eof_pos
+
+        # 打开文件 (题目要求：无论读写模式，写指针都初始化到文件末尾)
+        fd = self.oft.open(
+            path=abs_path,
+            attr=entry.attr,
+            start_block=entry.start_block,
+            length=length_bytes,
+            mode=open_mode,
+            write_dnum=write_dnum,
+            write_bnum=write_bnum,
+        )
 
         if fd is not None:
             return (True, f"文件打开成功 (fd={fd}): {abs_path}")
@@ -155,12 +203,27 @@ class FileOperations:
 
         result = self.oft.get_by_path(abs_path)
         if result is None:
-            return (False, f"文件未打开: {abs_path}")
+            # 题目要求：如果没有打开，就不用关闭，当做成功
+            return (True, f"文件未打开，无需关闭: {abs_path}")
 
         fd, entry = result
 
         # 如果是写模式，刷新缓冲区并更新目录项
         if entry.mode == OPEN_MODE_WRITE:
+            # 追加 EOF 标记 (题目要求)
+            from .constants import FILE_EOF_MARKER
+
+            # 只有当文件长度不是块大小的整数倍时，或者我们想显式标记结束
+            # 为了简单和一致性，确保存储的最后一个字节是 EOF (如果还有空间)
+            # 注意：由于 buffer write 已经处理了指针更新，这里我们直接调用 write 写入 EOF
+            # 但要小心不要无限追加。只在逻辑上"结束"文件
+            # 可以在这里写入一个 \0，确保文件末尾有标记
+            # 实际上，由于我们用 \0 填充块，只要文件长度没对齐，末尾自然是 \0
+            # 题目要求"追加"，我们显式写一次
+            if entry.length % BLOCK_SIZE != 0:
+                # 还有空间，写入一个 EOF
+                self.write_file(path, FILE_EOF_MARKER)
+
             self.buffer.flush(self.disk)
             # 更新目录项中的文件长度
             self._update_file_length(abs_path, entry.length)
@@ -217,7 +280,13 @@ class FileOperations:
 
         result = self.oft.get_by_path(abs_path)
         if result is None:
-            return (False, f"文件未打开: {abs_path}")
+            # 题目要求：如果文件未打开，则打开后再读
+            open_result = self.open_file(path, mode="r")
+            if not open_result[0]:
+                return (False, f"无法打开文件: {open_result[1]}")
+            result = self.oft.get_by_path(abs_path)
+            if result is None:
+                return (False, f"文件打开失败: {abs_path}")
 
         fd, entry = result
 
@@ -288,7 +357,13 @@ class FileOperations:
 
         result = self.oft.get_by_path(abs_path)
         if result is None:
-            return (False, f"文件未打开: {abs_path}")
+            # 题目要求：如果文件未打开，则打开后再写
+            open_result = self.open_file(path, mode="w")
+            if not open_result[0]:
+                return (False, f"无法打开文件: {open_result[1]}")
+            result = self.oft.get_by_path(abs_path)
+            if result is None:
+                return (False, f"文件打开失败: {abs_path}")
 
         fd, entry = result
 
@@ -358,7 +433,8 @@ class FileOperations:
 
     def type_file(self, path: str) -> Tuple[bool, str]:
         """
-        显示文件内容（不需要先打开）
+        显示文件内容
+        题目要求：若文件已打开则不能显示
 
         Args:
             path: 文件路径
@@ -375,6 +451,10 @@ class FileOperations:
         if entry.is_directory():
             return (False, "不能显示目录内容，请使用 dir")
 
+        # 题目要求：查看文件是否打开，打开则不能显示文件内容
+        if self.oft.is_open(abs_path):
+            return (False, f"文件已打开，无法显示内容: {abs_path}")
+
         # 读取整个文件
         chain = self.fat.get_chain(entry.start_block)
         data = bytearray()
@@ -383,9 +463,16 @@ class FileOperations:
             block_data = self.disk.read_block(block_num)
             data.extend(block_data)
 
-        # 转换为字符串
+        # 转换为字符串，遇到文件结束符 '#' 则停止
+        from .constants import FILE_EOF_MARKER
+
         try:
-            content = data.rstrip(b"\x00").decode("utf-8", errors="replace")
+            content_bytes = data.rstrip(b"\x00")
+            content = content_bytes.decode("utf-8", errors="replace")
+            # 在 '#' 处截断
+            eof_pos = content.find(FILE_EOF_MARKER)
+            if eof_pos != -1:
+                content = content[:eof_pos]
         except:
             content = data.hex()
 
