@@ -167,13 +167,14 @@ class DirectoryManager:
     def _is_valid_name(self, filename: str) -> bool:
         """
         检查文件名是否合法
-        合法字符：字母、数字
-        特殊字符：$ . / (用于系统内部，用户输入通常不应包含)
-        但这里只要检查是否包含这两类以外的字符
+        合法字符：除 '$', '.', '/' 以外的所有字符
         """
-        # 移除允许的分隔符进行检查
-        check_str = filename.replace(NAME_EXT_SEPARATOR, "").replace(PATH_SEPARATOR, "")
-        return check_str.isalnum()
+        # 严格按照指导书要求：仅禁止 '$', '.', '/'
+        forbidden_chars = {"$", ".", "/"}
+        for char in filename:
+            if char in forbidden_chars:
+                return False
+        return len(filename) > 0
 
     def _get_parent_and_name(self, path: str) -> Tuple[str, str]:
         """
@@ -400,9 +401,9 @@ class DirectoryManager:
         if attr is None:
             attr = ATTR_DIRECTORY if is_dir else ATTR_NORMAL
 
-        # 目录的长度位置填写 0 (参见指导书: "目录起始盘块号后1字节填写0")
-        # 文件的长度初始也为 0，在写入内容后更新
-        new_entry = DirectoryEntry(name=parsed_name, ext=parsed_ext, attr=attr, start_block=new_block, length=0)
+        # 目录和文件初始长度均为 1（分配了一个盘块）
+        # 严格按照指导书要求："文件长度...单位为盘块"
+        new_entry = DirectoryEntry(name=parsed_name, ext=parsed_ext, attr=attr, start_block=new_block, length=1)
 
         # 写入目录项
         self._write_directory_entry(parent_block, empty_index, new_entry)

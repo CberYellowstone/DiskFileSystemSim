@@ -156,22 +156,35 @@ class FileOperations:
         length_bytes = entry.length * BLOCK_SIZE  # entry.length 是块数
 
         # 计算写指针位置：定位到文件内容末尾以支持追加写入
-        # 由于目录项只存储块数，需要扫描最后一块来确定精确的字节偏移
+        # 严格按照指导书要求，使用 '#' (FILE_EOF_MARKER) 作为文件结束符
+        from .constants import FILE_EOF_MARKER
+
         write_dnum = entry.start_block
         write_bnum = 0
 
         if chain:
-            last_block = chain[-1]
-            block_data = self.disk.read_block(last_block)
-            # 查找第一个 \0 (文件结束符) 的位置
-            eof_pos = block_data.find(b"\x00")
-            if eof_pos == -1:
-                # 整块都是有效数据，写指针指向块末尾
-                write_dnum = last_block
-                write_bnum = BLOCK_SIZE
-            else:
-                write_dnum = last_block
-                write_bnum = eof_pos
+            # 扫描所有块，找到 '#' 的位置
+            eof_found = False
+            for block_num in chain:
+                block_data = self.disk.read_block(block_num)
+                eof_pos = block_data.find(FILE_EOF_MARKER.encode("utf-8"))
+                if eof_pos != -1:
+                    write_dnum = block_num
+                    write_bnum = eof_pos
+                    eof_found = True
+                    break
+            if not eof_found:
+                # 未找到 '#'，写指针指向最后一块的末尾（假设刚创建或无标记）
+                last_block = chain[-1]
+                block_data = self.disk.read_block(last_block)
+                # 查找第一个 \0 作为备用（兼容旧数据）
+                zero_pos = block_data.find(b"\x00")
+                if zero_pos == -1:
+                    write_dnum = last_block
+                    write_bnum = BLOCK_SIZE
+                else:
+                    write_dnum = last_block
+                    write_bnum = zero_pos
 
         # 打开文件 (题目要求：无论读写模式，写指针都初始化到文件末尾)
         fd = self.oft.open(
@@ -210,19 +223,32 @@ class FileOperations:
 
         # 如果是写模式，刷新缓冲区并更新目录项
         if entry.mode == OPEN_MODE_WRITE:
-            # 追加 EOF 标记 (题目要求)
+            # 严格按照指导书要求：关闭文件时追加 EOF 标记 '#'
             from .constants import FILE_EOF_MARKER
 
-            # 只有当文件长度不是块大小的整数倍时，或者我们想显式标记结束
-            # 为了简单和一致性，确保存储的最后一个字节是 EOF (如果还有空间)
-            # 注意：由于 buffer write 已经处理了指针更新，这里我们直接调用 write 写入 EOF
-            # 但要小心不要无限追加。只在逻辑上"结束"文件
-            # 可以在这里写入一个 \0，确保文件末尾有标记
-            # 实际上，由于我们用 \0 填充块，只要文件长度没对齐，末尾自然是 \0
-            # 题目要求"追加"，我们显式写一次
-            if entry.length % BLOCK_SIZE != 0:
-                # 还有空间，写入一个 EOF
-                self.write_file(path, FILE_EOF_MARKER)
+            # 总是在当前写指针位置写入 EOF 标记
+            # 获取当前写指针位置
+            current_dnum = entry.write_dnum
+            current_bnum = entry.write_bnum
+
+            # 直接在写指针位置写入 '#'
+            if current_bnum < BLOCK_SIZE:
+                self.buffer.write_to_buffer(
+                    self.disk,
+                    current_dnum,
+                    FILE_EOF_MARKER.encode("utf-8"),
+                    current_bnum,
+                )
+            else:
+                # 当前块已满，需要分配新块写入 EOF
+                new_block = self.fat.append(entry.start_block)
+                if new_block is not None:
+                    self.buffer.write_to_buffer(
+                        self.disk,
+                        new_block,
+                        FILE_EOF_MARKER.encode("utf-8"),
+                        0,
+                    )
 
             self.buffer.flush(self.disk)
             # 更新目录项中的文件长度
