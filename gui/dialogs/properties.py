@@ -47,9 +47,8 @@ class PropertiesDialog:
             self.window = tk.Toplevel(self.parent)
 
         self.window.title(f"属性: {self.file_path}")
-        self.window.geometry("350x400")
+        self.window.geometry("400x500")
         self.window.transient(self.parent)
-        self.window.resizable(False, False)
 
         # 文件信息区
         info_frame = ctk.CTkFrame(self.window) if ctk else tk.Frame(self.window, bg="#2b2b2b")
