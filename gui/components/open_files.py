@@ -65,7 +65,7 @@ class OpenFilesComponent:
         # 树视图
         columns = ("fd", "path", "mode", "rw_ptr")
         self.tree = ttk.Treeview(tree_container, columns=columns, show="headings", yscrollcommand=scrollbar.set, height=8)
-        
+
         self.tree.heading("fd", text="FD")
         self.tree.heading("path", text="路径")
         self.tree.heading("mode", text="模式")
@@ -99,13 +99,13 @@ class OpenFilesComponent:
         values = self.tree.item(item, "values")
         if not values:
             return
-            
+
         fd = int(values[0])
-        
+
         menu = tk.Menu(self.tree, tearoff=0, font=("Segoe UI", 12))
         menu.add_command(label=f"❌ 强制关闭 (FD={fd})", command=lambda: self.on_close_file(fd))
         menu.add_command(label=f"📖 读取... (FD={fd})", command=lambda: self.on_read_file(fd))
-        
+
         menu.post(event.x_root, event.y_root)
 
     def update(self, entries):
@@ -120,5 +120,13 @@ class OpenFilesComponent:
 
         for fd, entry in entries:
             mode_str = "读" if entry.mode == 0 else "写"
-            ptr_str = f"{entry.read_dnum}:{entry.read_bnum} / {entry.write_dnum}:{entry.write_bnum}"
+            # 更详细的指针格式：Block:Offset (进度%)
+            r_progress = int((entry.read_bnum / 64) * 100) if entry.read_dnum >= 0 else 0
+            w_progress = int((entry.write_bnum / 64) * 100) if entry.write_dnum >= 0 else 0
+            ptr_str = f"R[{entry.read_dnum}:{entry.read_bnum}] W[{entry.write_dnum}:{entry.write_bnum}]"
+
             self.tree.insert("", "end", values=(fd, entry.path, mode_str, ptr_str))
+
+    def get_frame(self):
+        """返回主框架用于外部布局"""
+        return self.frame

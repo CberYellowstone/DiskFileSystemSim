@@ -6,7 +6,7 @@
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Callable, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 try:
     import customtkinter as ctk
@@ -31,11 +31,11 @@ class FileTreeComponent:
         on_new_file: Callable[[str], None] = None,
         on_new_dir: Callable[[str], None] = None,
         on_refresh: Callable[[], None] = None,
-        on_properties: Callable[[str], None] = None,
-        on_copy: Callable[[str], None] = None,
-        on_dir_delete: Callable[[str], None] = None,
-        on_selection_change: Callable[[str], None] = None,
-        on_file_open_only: Callable[[str], None] = None,
+        on_properties: Optional[Callable[[str], None]] = None,
+        on_copy: Optional[Callable[[str], None]] = None,
+        on_dir_delete: Optional[Callable[[str], None]] = None,
+        on_selection_change: Optional[Callable[[str], None]] = None,
+        on_file_open_only: Optional[Callable[[str], None]] = None,
     ):
         """
         初始化文件树组件
@@ -209,9 +209,9 @@ class FileTreeComponent:
 
     def _add_create_menu(self, menu: tk.Menu, parent_path: str):
         """添加新建菜单项"""
-        if self.on_new_file:
-            menu.add_command(label="➕ 新建文件", command=lambda: self.on_new_file(parent_path))
-        if self.on_new_dir:
+        if self.on_new_file is not None:
+            menu.add_command(label="📄 新建文件", command=lambda: self.on_new_file(parent_path))
+        if self.on_new_dir is not None:
             menu.add_command(label="📁 新建目录", command=lambda: self.on_new_dir(parent_path))
 
     def refresh(self):

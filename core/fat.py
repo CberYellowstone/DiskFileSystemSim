@@ -24,6 +24,10 @@ class FAT:
         """
         self.disk = disk
 
+    def get_next_block(self, block_num: int) -> int:
+        """获取下一个块号"""
+        return self.disk.get_fat_entry(block_num)
+
     def is_free(self, block_num: int) -> bool:
         """检查块是否空闲"""
         return self.disk.get_fat_entry(block_num) == FAT_FREE

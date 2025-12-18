@@ -5,7 +5,7 @@
 """
 
 import tkinter as tk
-from typing import Callable
+from typing import Callable, List, Optional, Set
 
 try:
     import customtkinter as ctk
@@ -29,6 +29,7 @@ class DiskViewComponent:
         on_mark_bad: Callable[[int], None],
         on_clear_bad: Callable[[int], None],
         on_output: Callable[[str], None],
+        on_block_click: Optional[Callable[[int], None]] = None,
     ):
         """
         初始化磁盘视图组件
@@ -40,6 +41,7 @@ class DiskViewComponent:
             on_mark_bad: 标记坏块回调
             on_clear_bad: 清除坏块回调
             on_output: 输出消息回调
+            on_block_click: 块点击回调 (Block Inspector)
         """
         self.parent = parent
         self.disk = disk
@@ -47,8 +49,9 @@ class DiskViewComponent:
         self.on_mark_bad = on_mark_bad
         self.on_clear_bad = on_clear_bad
         self.on_output = on_output
+        self.on_block_click = on_block_click
 
-        self.highlighted_blocks = set()
+        self.highlighted_blocks: set[int] = set()
 
         self._create_widgets()
 
@@ -154,10 +157,18 @@ class DiskViewComponent:
 
             self.canvas.tag_bind(tag_id, "<Button-3>", lambda e=None, b=i: self._show_context_menu(e, b))
 
+            # 绑定左键点击 (Block Inspector)
+            self.canvas.tag_bind(tag_id, "<Button-1>", lambda e=None, b=i: self._on_left_click(b))
+
     def highlight_blocks(self, blocks):
         """设定高亮块并刷新"""
         self.highlighted_blocks = set(blocks)
         self.refresh()
+
+    def _on_left_click(self, block_num: int):
+        """左键点击回调"""
+        if self.on_block_click is not None:
+            self.on_block_click(block_num)
 
     def _show_context_menu(self, event, block_num: int):
         """显示右键菜单 (带安全检查)"""

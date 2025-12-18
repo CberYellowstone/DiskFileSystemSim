@@ -7,6 +7,7 @@
 import os
 import sys
 import tkinter as tk
+from tkinter import ttk
 
 # 确保可以导入项目模块
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -36,7 +37,11 @@ from core.open_file_table import OpenFileTable
 from gui.components.console import ConsoleComponent
 from gui.components.disk_view import DiskViewComponent
 from gui.components.file_tree import FileTreeComponent
+from gui.components.io_monitor import IOMonitorComponent
+from gui.components.op_log import OpLogComponent
 from gui.components.open_files import OpenFilesComponent
+from gui.dialogs.block_inspector import BlockInspectorDialog
+from gui.dialogs.console_dialog import ConsoleDialog
 from gui.dialogs.editor import FileEditorDialog
 from gui.dialogs.properties import PropertiesDialog
 
@@ -146,6 +151,7 @@ class MainWindow(ctk.CTk):
             on_mark_bad=self._mark_bad_block,
             on_clear_bad=self._clear_bad_block,
             on_output=self._append_output,
+            on_block_click=self._on_block_click,
         )
 
         # 已打开文件表（右侧）
@@ -157,8 +163,57 @@ class MainWindow(ctk.CTk):
             parent=self.open_files_frame, on_close_file=self._on_close_file, on_read_file=self._on_read_file
         )
 
-        # 下半部分：命令行控制台
-        self.console = ConsoleComponent(parent=self.right_container, on_command=self._run_command)
+        # 下半部分容器 (监控与控制)
+        self.bottom_container = ctk.CTkFrame(self.right_container)
+        self.bottom_container.pack(fill="both", expand=True, padx=5, pady=5)
+
+        # IO 监控组件
+        self.io_monitor = IOMonitorComponent(parent=self.bottom_container, buffer_mgr=self.buffer)
+
+        # FAT 链显示 (带水平滚动条)
+        self.chain_frame = ctk.CTkFrame(self.bottom_container, height=50)
+        self.chain_frame.pack(fill="x", padx=10, pady=(0, 5))
+
+        self.chain_title = ctk.CTkLabel(self.chain_frame, text="🔗 FAT 逻辑链条:", font=ctk.CTkFont(size=14, weight="bold"))
+        self.chain_title.pack(side="left", padx=10)
+
+        # 滚动容器
+        chain_scroll_container = tk.Frame(self.chain_frame, bg="#1e1e1e")
+        chain_scroll_container.pack(side="left", fill="x", expand=True, padx=10)
+
+        # 水平滚动条
+        self.chain_scrollbar = ttk.Scrollbar(chain_scroll_container, orient="horizontal")
+        self.chain_scrollbar.pack(side="bottom", fill="x")
+
+        # 文本框 (单行，带滚动) - 增大字体
+        self.fat_chain_text = tk.Text(
+            chain_scroll_container,
+            height=2,
+            wrap="none",
+            font=("Consolas", 16),
+            bg="#1e1e1e",
+            fg="#3498db",
+            insertbackground="white",
+            xscrollcommand=self.chain_scrollbar.set,
+        )
+        self.fat_chain_text.pack(side="top", fill="x")
+        self.fat_chain_text.insert("1.0", "请选择文件...")
+        self.fat_chain_text.configure(state="disabled")
+
+        self.chain_scrollbar.config(command=self.fat_chain_text.xview)
+
+        # 操作日志面板
+        self.op_log = OpLogComponent(parent=self.bottom_container)
+
+        # 命令控制台按钮 (弹窗模式)
+        self.console_btn_frame = ctk.CTkFrame(self.bottom_container, fg_color="transparent")
+        self.console_btn_frame.pack(fill="x", padx=10, pady=5)
+
+        ctk.CTkButton(
+            self.console_btn_frame, text="💻 打开命令控制台", command=self._open_console, width=200, font=ctk.CTkFont(size=13)
+        ).pack(side="left")
+
+        self.console_dialog = None
 
     # ==================== 事件回调 ====================
 
@@ -174,11 +229,16 @@ class MainWindow(ctk.CTk):
     def _on_tree_selection_change(self, path: str):
         """文件选择改变：高亮显示文件占用的盘块"""
         self.disk_view.highlight_blocks([])  # 清除高亮
+        self._update_fat_chain("请选择文件...")
 
         entry = self.dir_mgr.find_entry(path)
         if entry and not entry.is_directory():
             chain = self.fat.get_chain(entry.start_block)
             self.disk_view.highlight_blocks(chain)
+
+            # 显示逻辑链条
+            chain_str = " -> ".join(f"[{b}]" for b in chain) + " -> [END]"
+            self._update_fat_chain(chain_str)
 
     def _on_file_open(self, path: str):
         """文件编辑回调 (进入编辑模式)"""
@@ -192,7 +252,21 @@ class MainWindow(ctk.CTk):
 
     def _on_file_open_only(self, path: str):
         """后台打开文件"""
+        self.op_log.log(f"OPEN {path}", "header")
+        self.op_log.log("解析路径为绝对路径", "step")
+
         success, msg = self.file_cmds.open(path, mode="r")  # 默认为读模式
+
+        if success:
+            entry = self.dir_mgr.find_entry(path)
+            if entry:
+                self.op_log.log(f"定位文件起始块: Block {entry.start_block}", "step")
+            self.op_log.log("初始化读写指针 (r=0, w=EOF)", "step")
+            self.op_log.log("添加到 OFT", "step_last")
+            self.op_log.log("文件已打开", "success")
+        else:
+            self.op_log.log(msg, "error")
+
         self._append_output(msg)
         self._refresh_all()
 
@@ -216,10 +290,25 @@ class MainWindow(ctk.CTk):
                 if length_str:
                     try:
                         length = int(length_str)
+
+                        self.op_log.log(f"READ {entry.path} ({length} bytes)", "header")
+                        self.op_log.log(f"当前读指针: Block {entry.read_dnum}, Offset {entry.read_bnum}", "step")
+
                         success, msg = self.file_cmds.read(entry.path, length)
+
+                        # 获取更新后的指针
+                        new_entries = self.oft.get_all_entries()
+                        for nf, nentry in new_entries:
+                            if nf == fd:
+                                self.op_log.log(f"从缓冲区读取 {length} 字节", "step")
+                                self.op_log.log(f"更新读指针: Block {nentry.read_dnum}, Offset {nentry.read_bnum}", "step_last")
+                                break
+
+                        self.op_log.log("读取完成", "success")
                         self._append_output(msg)
                     except ValueError:
                         self._append_output("无效长度")
+                self._refresh_all()
                 return
 
     def _on_file_view(self, path: str):
@@ -250,7 +339,29 @@ class MainWindow(ctk.CTk):
         name = dialog.get_input()
         if name:
             full_path = f"{parent_path}/{name}".replace("//", "/")
+
+            self.op_log.log(f"CREATE {full_path}", "header")
+            self.op_log.log("检查目录项是否重名", "step")
+
+            # 检查坏块 (用于演示)
+            bad_blocks = [b for b in range(3, 128) if self.fat.is_bad(b)]
+            if bad_blocks:
+                self.op_log.log(f"坏块列表 (分配时跳过): {bad_blocks}", "warning")
+
+            self.op_log.log("从 FAT 分配空闲块", "step")
+
             success, msg = self.file_cmds.create(full_path)
+
+            if success:
+                entry = self.dir_mgr.find_entry(full_path)
+                if entry:
+                    self.op_log.log(f"分配到 Block {entry.start_block}", "step")
+                self.op_log.log("写入目录项 (FCB)", "step")
+                self.op_log.log("自动打开文件 (加入 OFT)", "step_last")
+                self.op_log.log("文件创建成功", "success")
+            else:
+                self.op_log.log(msg, "error")
+
             self._append_output(msg)
             self._refresh_all()
 
@@ -287,6 +398,13 @@ class MainWindow(ctk.CTk):
             self._append_output(msg)
             self._refresh_all()
 
+    def _update_fat_chain(self, text: str):
+        """更新 FAT 链条显示"""
+        self.fat_chain_text.configure(state="normal")
+        self.fat_chain_text.delete("1.0", "end")
+        self.fat_chain_text.insert("1.0", text)
+        self.fat_chain_text.configure(state="disabled")
+
     def _mark_bad_block(self, block_num: int):
         """标记坏块"""
         if 3 <= block_num < 128 and self.fat.is_free(block_num):
@@ -303,6 +421,13 @@ class MainWindow(ctk.CTk):
             self._append_output(f"块 {block_num} 已恢复为空闲")
             self._refresh_all()
 
+    def _on_block_click(self, block_num: int):
+        """块点击回调 (打开块检查器)"""
+        if block_num is None:
+            return
+
+        BlockInspectorDialog(parent=self, disk=self.disk, fat=self.fat, block_num=block_num)
+
     # ==================== 刷新逻辑 ====================
 
     def _refresh_open_files(self):
@@ -315,14 +440,20 @@ class MainWindow(ctk.CTk):
         self.disk_view.refresh()
         self.file_tree.refresh()
         self._refresh_open_files()
+        self.io_monitor.refresh()
         try:
             self.current_dir_label.configure(text=f"当前目录: {self.dir_mgr.get_current_dir()}")
         except:
             pass  # 忽略初始化时的错误
 
     def _append_output(self, text: str):
-        """添加输出到控制台"""
-        self.console.append_output(text)
+        """添加输出到操作日志"""
+        self.op_log.log(text, "info")
+
+    def _open_console(self):
+        """打开命令控制台弹窗"""
+        if self.console_dialog is None or not self.console_dialog.window.winfo_exists():
+            self.console_dialog = ConsoleDialog(parent=self, on_command=self._run_command)
 
     # ==================== 命令执行 ====================
     # (Rest of the file remains same, methods _run_command approx line 294 onwards)
