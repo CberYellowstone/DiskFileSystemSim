@@ -470,20 +470,22 @@ class MainWindow(ctk.CTk):
         args = parts[1:]
 
         try:
-            # 目录命令
-            if cmd == "md" or cmd == "mkdir":
+            # 目录命令 (按指导书)
+            if cmd == "md":
                 success, msg = self.dir_cmds.md(args[0] if args else "")
-            elif cmd == "rd" or cmd == "rmdir":
+            elif cmd == "rd":
                 success, msg = self.dir_cmds.rd(args[0] if args else "")
-            elif cmd == "dir" or cmd == "ls":
+            elif cmd == "dir":
                 success, msg = self.dir_cmds.dir(args[0] if args else None)
             elif cmd == "cd":
-                success, msg = self.dir_cmds.cd(args[0] if args else None)
+                # cd 无参数时返回根目录
+                path = args[0] if args else "/"
+                success, msg = self.dir_cmds.cd(path)
 
-            # 文件命令
+            # 文件命令 (按指导书)
             elif cmd == "create":
                 success, msg = self.file_cmds.create(args[0] if args else "")
-            elif cmd == "delete" or cmd == "del" or cmd == "rm":
+            elif cmd == "delete":
                 success, msg = self.file_cmds.delete(args[0] if args else "")
             elif cmd == "open":
                 path = args[0] if args else ""
@@ -499,9 +501,9 @@ class MainWindow(ctk.CTk):
                 path = args[0] if args else ""
                 data = " ".join(args[1:]) if len(args) > 1 else ""
                 success, msg = self.file_cmds.write(path, data)
-            elif cmd == "type" or cmd == "cat":
+            elif cmd == "typefile":
                 success, msg = self.file_cmds.type(args[0] if args else "")
-            elif cmd == "change" or cmd == "chmod":
+            elif cmd == "change":
                 path = args[0] if args else ""
                 attr = args[1] if len(args) > 1 else ""
                 success, msg = self.file_cmds.change(path, attr)
@@ -509,13 +511,6 @@ class MainWindow(ctk.CTk):
             # 系统命令
             elif cmd == "format":
                 self._format_disk()
-                return ""
-            elif cmd == "pwd":
-                success, msg = True, self.dir_mgr.get_current_dir()
-            elif cmd == "help":
-                success, msg = True, "md rd dir cd create delete open close read write type change format markbad clearbad pwd help"
-            elif cmd == "clear":
-                self.console.clear()
                 return ""
             # 坏块管理命令
             elif cmd == "markbad":
