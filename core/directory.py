@@ -148,33 +148,50 @@ class DirectoryManager:
     def _parse_name(self, filename: str) -> Tuple[str, str]:
         """
         解析文件名和扩展名
-
-        Args:
-            filename: 文件名（可能含扩展名）
-
-        Returns:
-            (name, ext) 元组
         """
         if NAME_EXT_SEPARATOR in filename:
             parts = filename.rsplit(NAME_EXT_SEPARATOR, 1)
-            name = parts[0][:NAME_LENGTH]
-            ext = parts[1][:EXT_LENGTH] if len(parts) > 1 else ""
+            name_part = parts[0]
+            ext_part = parts[1] if len(parts) > 1 else ""
+
+            name = name_part[:NAME_LENGTH]
+            ext = ext_part[:EXT_LENGTH]
         else:
             name = filename[:NAME_LENGTH]
             ext = ""
         return (name, ext)
 
-    def _is_valid_name(self, filename: str) -> bool:
+    def validate_name(self, filename: str) -> Tuple[bool, str]:
         """
-        检查文件名是否合法
+        验证文件名和扩展名长度
+        题目要求：文件名最多 3 字节，扩展名最多 2 字节
+        """
+        if NAME_EXT_SEPARATOR in filename:
+            parts = filename.rsplit(NAME_EXT_SEPARATOR, 1)
+            name_part = parts[0]
+            ext_part = parts[1] if len(parts) > 1 else ""
+
+            if len(name_part) > NAME_LENGTH:
+                return (False, f"文件名 '{name_part}' 过长 (限 {NAME_LENGTH} 字节)")
+            if len(ext_part) > EXT_LENGTH:
+                return (False, f"扩展名 '{ext_part}' 过长 (限 {EXT_LENGTH} 字节)")
+        else:
+            if len(filename) > NAME_LENGTH:
+                return (False, f"文件名 '{filename}' 过长 (限 {NAME_LENGTH} 字节)")
+
+        return (True, "")
+
+    def _is_valid_name_part(self, name_part: str) -> bool:
+        """
+        检查文件名或扩展名部分是否合法
         合法字符：除 '$', '.', '/' 以外的所有字符
         """
         # 严格按照指导书要求：仅禁止 '$', '.', '/'
         forbidden_chars = {"$", ".", "/"}
-        for char in filename:
+        for char in name_part:
             if char in forbidden_chars:
                 return False
-        return len(filename) > 0
+        return len(name_part) > 0
 
     def _get_parent_and_name(self, path: str) -> Tuple[str, str]:
         """
@@ -333,83 +350,84 @@ class DirectoryManager:
 
         return None
 
-    def create_entry(self, path: str, is_dir: bool = False, attr: Optional[int] = None) -> bool:
+    def create_entry(self, path: str, is_dir: bool = False, attr: Optional[int] = None) -> Tuple[bool, str]:
         """
         创建文件或目录
 
         Args:
             path: 绝对路径
             is_dir: 是否为目录
-            attr: 可选，指定文件属性（如果为 None，则根据 is_dir 自动设置）
+            attr: 可选，属性
 
         Returns:
-            是否创建成功
+            (成功标志, 消息)
         """
         abs_path = self.resolve_path(path)
         parent_path, name = self._get_parent_and_name(abs_path)
 
         if not name:
-            return False
+            return (False, "路径无效")
 
-        # 校验文件名
-        if not self._is_valid_name(name):
-            print(f"无效文件名: {name} (只能包含字母和数字)")
-            return False
+        # 检查文件名和扩展名长度 (显式提醒)
+        is_valid, err_msg = self.validate_name(name)
+        if not is_valid:
+            return (False, err_msg)
+
+        # 校验字符合法性
+        parsed_name, parsed_ext = self._parse_name(name)
+        if not self._is_valid_name_part(parsed_name) or (parsed_ext and not self._is_valid_name_part(parsed_ext)):
+            return (False, "名称包含非法字符 (不能包含 $ . /)")
 
         # 检查是否已存在
         if self.find_entry(abs_path) is not None:
-            return False
+            return (False, f"{'目录' if is_dir else '文件'}已存在: {abs_path}")
 
         # 获取父目录
         if parent_path == PATH_SEPARATOR:
             parent_block = ROOT_DIR_BLOCK
         else:
             parent_entry = self.find_entry(parent_path)
-            if parent_entry is None or not parent_entry.is_directory():
-                return False
+            if parent_entry is None:
+                return (False, "父目录不存在")
             parent_block = parent_entry.start_block
 
-        # 找到空闲目录项
+        # 找到空位
         empty_index = self._find_empty_entry_index(parent_block)
         if empty_index is None:
-            # 尝试扩展目录（进阶功能：子目录任意长）
+            # 目录已满，尝试分配新块
             new_block = self.fat.append(parent_block)
             if new_block is None:
-                return False
-            # 初始化新块
-            new_block_data = bytearray(BLOCK_SIZE)
-            for i in range(ENTRIES_PER_BLOCK):
-                new_block_data[i * ENTRY_SIZE] = ord(EMPTY_ENTRY_MARKER)
-            self.disk.write_block(new_block, bytes(new_block_data))
-            empty_index = len(self._read_directory_entries(parent_block)) - ENTRIES_PER_BLOCK
+                return (False, "目录已满且磁盘空间不足")
+            empty_index = self._find_empty_entry_index(parent_block)
 
-        # 分配新块
-        new_block = self.fat.alloc()
-        if new_block is None:
-            return False
+        # 分配文件起始块 (目录至少 1 块)
+        start_block = self.fat.alloc()
+        if start_block is None:
+            return (False, "磁盘空间不足")
 
-        # 如果是目录，初始化目录块
+        # 初始化新块为 0
+        self.disk.write_block(start_block, b"\x00" * BLOCK_SIZE)
+
+        # 如果是目录，初始化空位标记
         if is_dir:
             dir_data = bytearray(BLOCK_SIZE)
             for i in range(ENTRIES_PER_BLOCK):
                 dir_data[i * ENTRY_SIZE] = ord(EMPTY_ENTRY_MARKER)
-            self.disk.write_block(new_block, bytes(dir_data))
+            self.disk.write_block(start_block, bytes(dir_data))
 
-        # 创建目录项
-        parsed_name, parsed_ext = self._parse_name(name)
-        # 如果没有指定属性，根据 is_dir 自动设置
+        # 准备目录项
         if attr is None:
             attr = ATTR_DIRECTORY if is_dir else ATTR_NORMAL
 
-        # 目录和文件初始长度均为 1（分配了一个盘块）
-        # 严格按照指导书要求："文件长度...单位为盘块"
-        new_entry = DirectoryEntry(name=parsed_name, ext=parsed_ext, attr=attr, start_block=new_block, length=1)
+        entry = DirectoryEntry(name=parsed_name, ext=parsed_ext, attr=attr, start_block=start_block, length=1)
 
         # 写入目录项
-        self._write_directory_entry(parent_block, empty_index, new_entry)
-        self.disk.save()
-
-        return True
+        assert empty_index is not None
+        if self._write_directory_entry(parent_block, empty_index, entry):
+            self.disk.save()
+            return (True, f"{'目录' if is_dir else '文件'}创建成功: {abs_path}")
+        else:
+            return (False, "写入目录项失败")
 
     def delete_entry(self, path: str) -> bool:
         """
@@ -456,7 +474,7 @@ class DirectoryManager:
                 empty_entry = DirectoryEntry(name=EMPTY_ENTRY_MARKER, ext="", attr=0, start_block=0, length=0)
                 self._write_directory_entry(parent_block, i, empty_entry)
 
-                # 释放块
+                # 释放块链
                 self.fat.free(entry.start_block)
                 self.disk.save()
                 return True

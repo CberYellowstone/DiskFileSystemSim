@@ -63,13 +63,20 @@ class FileOperations:
             return (False, "不能创建只读文件")
 
         abs_path = self.dir_mgr.resolve_path(path)
+        parent_path, name = self.dir_mgr._get_parent_and_name(abs_path)
+
+        # 检查文件名长度
+        is_valid, err_msg = self.dir_mgr.validate_name(name)
+        if not is_valid:
+            return (False, err_msg)
 
         # 检查是否已存在
         if self.dir_mgr.find_entry(abs_path) is not None:
             return (False, f"文件已存在: {abs_path}")
 
         # 创建文件 (使用指定属性)
-        if self.dir_mgr.create_entry(abs_path, is_dir=False, attr=attr):
+        success, msg = self.dir_mgr.create_entry(abs_path, is_dir=False, attr=attr)
+        if success:
             # 题目要求：建立文件后自动填写已打开文件表
             entry = self.dir_mgr.find_entry(abs_path)
             if entry:
@@ -85,7 +92,7 @@ class FileOperations:
                 )
             return (True, f"文件创建成功并已打开: {abs_path}")
         else:
-            return (False, "创建文件失败，可能是磁盘空间不足或父目录不存在")
+            return (False, msg)
 
     def delete(self, path: str) -> Tuple[bool, str]:
         """
@@ -362,7 +369,13 @@ class FileOperations:
 
         # 将字节转换为可显示的字符串
         try:
+            from .constants import FILE_EOF_MARKER
+
             content = data.rstrip(b"\x00").decode("utf-8", errors="replace")
+            # 在 '#' 处截断
+            eof_pos = content.find(FILE_EOF_MARKER)
+            if eof_pos != -1:
+                content = content[:eof_pos]
         except:
             content = data.hex()
 

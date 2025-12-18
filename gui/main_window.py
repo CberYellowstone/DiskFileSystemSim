@@ -1,6 +1,7 @@
 # gui/main_window.py
 """
 主窗口 - 模拟磁盘文件系统 GUI
+重构版：使用模块化组件架构
 """
 
 import os
@@ -25,19 +26,19 @@ from core.constants import (
     ATTR_READONLY,
     ATTR_SYSTEM,
     BLOCK_SIZE,
-    DATA_START_BLOCK,
-    FAT_BAD_MAX,
-    FAT_BAD_MIN,
-    FAT_END,
-    FAT_FREE,
     ROOT_DIR_BLOCK,
-    TOTAL_BLOCKS,
 )
 from core.directory import DirectoryManager
 from core.disk import VirtualDisk
 from core.fat import FAT
 from core.file_ops import FileOperations
 from core.open_file_table import OpenFileTable
+from gui.components.console import ConsoleComponent
+from gui.components.disk_view import DiskViewComponent
+from gui.components.file_tree import FileTreeComponent
+from gui.components.open_files import OpenFilesComponent
+from gui.dialogs.editor import FileEditorDialog
+from gui.dialogs.properties import PropertiesDialog
 
 
 class MainWindow(ctk.CTk):
@@ -83,14 +84,17 @@ class MainWindow(ctk.CTk):
 
         # 文件菜单
         ctk.CTkButton(self.menu_frame, text="格式化磁盘", width=100, command=self._format_disk).pack(side="left", padx=5)
-
         ctk.CTkButton(self.menu_frame, text="刷新", width=80, command=self._refresh_all).pack(side="left", padx=5)
-
         ctk.CTkButton(self.menu_frame, text="保存", width=80, command=self._save_disk).pack(side="left", padx=5)
 
         # 坏块管理
         ctk.CTkButton(
-            self.menu_frame, text="模拟坏块", width=90, command=self._show_badblock_dialog, fg_color="#e74c3c", hover_color="#c0392b"
+            self.menu_frame,
+            text="模拟坏块",
+            width=90,
+            command=self._show_badblock_dialog,
+            fg_color="#e74c3c",
+            hover_color="#c0392b",
         ).pack(side="left", padx=5)
 
         # 当前目录显示
@@ -108,10 +112,23 @@ class MainWindow(ctk.CTk):
         self.left_panel.pack(side="left", fill="y", padx=5, pady=5)
         self.left_panel.pack_propagate(False)
 
-        ctk.CTkLabel(self.left_panel, text="目录结构", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=10)
-
-        self.tree_text = ctk.CTkTextbox(self.left_panel, width=230)
-        self.tree_text.pack(fill="both", expand=True, padx=5, pady=5)
+        # 文件树组件
+        self.file_tree = FileTreeComponent(
+            parent=self.left_panel,
+            dir_mgr=self.dir_mgr,
+            on_dir_change=self._on_dir_change,
+            on_file_open=self._on_file_open,
+            on_file_delete=self._on_file_delete,
+            on_file_view=self._on_file_view,
+            on_new_file=self._on_new_file,
+            on_new_dir=self._on_new_dir,
+            on_refresh=self._refresh_all,
+            on_properties=self._on_properties,
+            on_copy=self._on_copy,
+            on_dir_delete=self._on_dir_delete,
+            on_selection_change=self._on_tree_selection_change,
+            on_file_open_only=self._on_file_open_only,
+        )
 
         # 右侧容器
         self.right_container = ctk.CTkFrame(self.main_container)
@@ -121,231 +138,196 @@ class MainWindow(ctk.CTk):
         self.top_panel = ctk.CTkFrame(self.right_container)
         self.top_panel.pack(fill="both", expand=True, padx=5, pady=5)
 
-        # 磁盘视图
-        self.disk_frame = ctk.CTkFrame(self.top_panel)
-        self.disk_frame.pack(side="left", fill="both", expand=True, padx=5, pady=5)
+        # 磁盘视图组件（左侧）
+        self.disk_view = DiskViewComponent(
+            parent=self.top_panel,
+            disk=self.disk,
+            fat=self.fat,
+            on_mark_bad=self._mark_bad_block,
+            on_clear_bad=self._clear_bad_block,
+            on_output=self._append_output,
+        )
 
-        ctk.CTkLabel(self.disk_frame, text="磁盘块视图 (16×8)", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=5)
-
-        # 使用标准 tkinter Canvas，设置为自动扩展填充可用空间
-        self.disk_canvas = tk.Canvas(self.disk_frame, bg="#2b2b2b", highlightthickness=0)
-        self.disk_canvas.pack(fill="both", expand=True, padx=10, pady=10)
-        # 绑定 Canvas 大小变化事件，以便在窗口调整时重新绘制
-        self.disk_canvas.bind("<Configure>", lambda e: self._draw_disk_view())
-
-        # 图例
-        self.legend_frame = ctk.CTkFrame(self.disk_frame)
-        self.legend_frame.pack(pady=5)
-
-        legends = [("FAT/根目录", "#3498db"), ("已用", "#2ecc71"), ("空闲", "#7f8c8d"), ("坏块", "#e74c3c")]
-        for text, color in legends:
-            f = ctk.CTkFrame(self.legend_frame)
-            f.pack(side="left", padx=10)
-            legend_canvas = tk.Canvas(f, width=20, height=20, bg="#2b2b2b", highlightthickness=0)
-            legend_canvas.create_rectangle(2, 2, 18, 18, fill=color, outline="")
-            legend_canvas.pack(side="left")
-            ctk.CTkLabel(f, text=text, font=ctk.CTkFont(size=12)).pack(side="left", padx=5)
-
-        # 已打开文件表
-        self.open_files_frame = ctk.CTkFrame(self.top_panel, width=300)
+        # 已打开文件表（右侧）
+        self.open_files_frame = ctk.CTkFrame(self.top_panel, width=350)
         self.open_files_frame.pack(side="right", fill="y", padx=5, pady=5)
         self.open_files_frame.pack_propagate(False)
 
-        ctk.CTkLabel(self.open_files_frame, text="已打开文件", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=10)
-
-        self.open_files_text = ctk.CTkTextbox(self.open_files_frame, width=280, height=200)
-        self.open_files_text.pack(fill="both", expand=True, padx=5, pady=5)
+        self.open_files_list = OpenFilesComponent(
+            parent=self.open_files_frame, on_close_file=self._on_close_file, on_read_file=self._on_read_file
+        )
 
         # 下半部分：命令行控制台
-        self.console_frame = ctk.CTkFrame(self.right_container, height=200)
-        self.console_frame.pack(fill="x", padx=5, pady=5)
-        self.console_frame.pack_propagate(False)
+        self.console = ConsoleComponent(parent=self.right_container, on_command=self._run_command)
 
-        ctk.CTkLabel(self.console_frame, text="命令控制台", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=5)
+    # ==================== 事件回调 ====================
 
-        # 输出区域
-        self.console_output = ctk.CTkTextbox(self.console_frame, height=120)
-        self.console_output.pack(fill="x", padx=10, pady=5)
-        self.console_output.configure(state="disabled")
+    def _on_dir_change(self, path: str):
+        """目录改变回调"""
+        success, msg = self.dir_cmds.cd(path)
+        if success:
+            self._append_output(f"cd {path}")
+        else:
+            self._append_output(f"cd 失败: {msg}")
+        self._refresh_all()
 
-        # 输入区域
-        self.input_frame = ctk.CTkFrame(self.console_frame)
-        self.input_frame.pack(fill="x", padx=10, pady=5)
+    def _on_tree_selection_change(self, path: str):
+        """文件选择改变：高亮显示文件占用的盘块"""
+        self.disk_view.highlight_blocks([])  # 清除高亮
 
-        ctk.CTkLabel(self.input_frame, text=">").pack(side="left", padx=5)
+        entry = self.dir_mgr.find_entry(path)
+        if entry and not entry.is_directory():
+            chain = self.fat.get_chain(entry.start_block)
+            self.disk_view.highlight_blocks(chain)
 
-        self.command_entry = ctk.CTkEntry(self.input_frame, width=500)
-        self.command_entry.pack(side="left", fill="x", expand=True, padx=5)
-        self.command_entry.bind("<Return>", self._execute_command)
-
-        ctk.CTkButton(self.input_frame, text="执行", width=80, command=self._execute_command).pack(side="right", padx=5)
-
-    def _draw_disk_view(self):
-        """绘制磁盘块视图"""
-        self.disk_canvas.delete("all")
-
-        cols = 16
-        rows = 8
-        padding = 5
-
-        # 获取 Canvas 的实际可用大小
-        canvas_width = self.disk_canvas.winfo_width()
-        canvas_height = self.disk_canvas.winfo_height()
-
-        # 如果 Canvas 尚未完成布局，使用默认值
-        if canvas_width <= 1 or canvas_height <= 1:
-            return
-
-        # 计算每个块的大小，使其能够填满可用空间
-        available_width = canvas_width - 20  # 左右各留 10 像素边距
-        available_height = canvas_height - 20  # 上下各留 10 像素边距
-
-        block_with_padding_w = available_width / cols
-        block_with_padding_h = available_height / rows
-
-        # 为保持正方形块，取较小值
-        block_with_padding = min(block_with_padding_w, block_with_padding_h)
-        block_size = max(block_with_padding - padding, 10)  # 确保块至少有 10 像素
-
-        # 计算起始偏移量，使网格居中
-        total_width = cols * (block_size + padding)
-        total_height = rows * (block_size + padding)
-        offset_x = (canvas_width - total_width) / 2
-        offset_y = (canvas_height - total_height) / 2
-
-        # 根据块大小动态设置字体
-        font_size = max(int(block_size / 3.5), 6)
-
-        for i in range(TOTAL_BLOCKS):
-            row = i // cols
-            col = i % cols
-
-            x1 = col * (block_size + padding) + offset_x
-            y1 = row * (block_size + padding) + offset_y
-            x2 = x1 + block_size
-            y2 = y1 + block_size
-
-            # 确定颜色
-            fat_value = self.disk.get_fat_entry(i)
-
-            if i <= 2:  # FAT 和根目录
-                color = "#3498db"
-            elif FAT_BAD_MIN <= fat_value <= FAT_BAD_MAX:
-                color = "#e74c3c"
-            elif fat_value == FAT_FREE:
-                color = "#7f8c8d"
-            else:
-                color = "#2ecc71"
-
-            # 绑定点击事件用于右键菜单
-            tag_id = f"block_{i}"
-            self.disk_canvas.create_rectangle(x1, y1, x2, y2, fill=color, outline="#444", tags=(tag_id,))
-            self.disk_canvas.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=str(i), fill="white", font=("Arial", font_size), tags=(tag_id,))
-
-            # 绑定右键事件（Windows上通常是Button-3）
-            self.disk_canvas.tag_bind(tag_id, "<Button-3>", lambda e, b=i: self._show_context_menu(e, b))
-
-    def _show_context_menu(self, event, block_num):
-        """显示右键菜单"""
-        menu = tk.Menu(self, tearoff=0)
-        menu.add_command(
-            label=f"块 {block_num} 信息", command=lambda: self._append_output(f"块 {block_num}: FAT={self.disk.get_fat_entry(block_num)}")
+    def _on_file_open(self, path: str):
+        """文件编辑回调 (进入编辑模式)"""
+        FileEditorDialog(
+            parent=self,
+            file_path=path,
+            file_ops=self.file_ops,
+            mode="edit",
+            on_close=self._refresh_all,
         )
-        menu.add_separator()
 
-        if self.fat.is_free(block_num):
-            menu.add_command(label="标记为坏块", command=lambda: self._mark_bad_block(block_num))
-        elif self.fat.is_bad(block_num):
-            menu.add_command(label="清除坏块标记", command=lambda: self._clear_bad_block(block_num))
+    def _on_file_open_only(self, path: str):
+        """后台打开文件"""
+        success, msg = self.file_cmds.open(path, mode="r")  # 默认为读模式
+        self._append_output(msg)
+        self._refresh_all()
 
-        menu.post(event.x_root, event.y_root)
+    def _on_close_file(self, fd: int):
+        """从 OFT 关闭文件"""
+        entries = self.oft.get_all_entries()
+        for f, entry in entries:
+            if f == fd:
+                success, msg = self.file_cmds.close(entry.path)
+                self._append_output(f"{msg} (FD={fd})")
+                self._refresh_all()
+                return
 
-    def _mark_bad_block(self, block_num):
-        if 3 <= block_num < 128:
+    def _on_read_file(self, fd: int):
+        """从 OFT 读取文件"""
+        entries = self.oft.get_all_entries()
+        for f, entry in entries:
+            if f == fd:
+                dialog = ctk.CTkInputDialog(text=f"读取 {entry.path}\n长度:", title="读取文件")
+                length_str = dialog.get_input()
+                if length_str:
+                    try:
+                        length = int(length_str)
+                        success, msg = self.file_cmds.read(entry.path, length)
+                        self._append_output(msg)
+                    except ValueError:
+                        self._append_output("无效长度")
+                return
+
+    def _on_file_view(self, path: str):
+        """文件查看回调 (只读模式，不占用已打开文件表)"""
+        FileEditorDialog(
+            parent=self,
+            file_path=path,
+            file_ops=self.file_ops,
+            mode="view",
+            on_close=self._refresh_all,
+        )
+
+    def _on_file_delete(self, path: str):
+        """文件删除回调"""
+        success, msg = self.file_cmds.delete(path)
+        self._append_output(msg)
+        self._refresh_all()
+
+    def _on_dir_delete(self, path: str):
+        """目录删除回调 (使用 rd 命令)"""
+        success, msg = self.dir_cmds.rd(path)
+        self._append_output(msg)
+        self._refresh_all()
+
+    def _on_new_file(self, parent_path: str):
+        """新建文件回调"""
+        dialog = ctk.CTkInputDialog(text=f"在 {parent_path} 中新建文件\n文件名 (格式: 名.类型, 如 abc.tx):", title="新建文件")
+        name = dialog.get_input()
+        if name:
+            full_path = f"{parent_path}/{name}".replace("//", "/")
+            success, msg = self.file_cmds.create(full_path)
+            self._append_output(msg)
+            self._refresh_all()
+
+    def _on_new_dir(self, parent_path: str):
+        """新建目录回调"""
+        dialog = ctk.CTkInputDialog(text=f"在 {parent_path} 中新建目录\n目录名 (最多3字符):", title="新建目录")
+        name = dialog.get_input()
+        if name:
+            full_path = f"{parent_path}/{name}".replace("//", "/")
+            success, msg = self.dir_cmds.md(full_path)
+            self._append_output(msg)
+            self._refresh_all()
+
+    def _on_properties(self, path: str):
+        """显示属性对话框"""
+        entry = self.dir_mgr.find_entry(path)
+        if entry:
+            PropertiesDialog(
+                parent=self,
+                file_path=path,
+                entry=entry,
+                file_ops=self.file_ops,
+                on_close=self._refresh_all,
+            )
+        else:
+            self._append_output(f"找不到: {path}")
+
+    def _on_copy(self, source_path: str):
+        """复制文件回调"""
+        dialog = ctk.CTkInputDialog(text=f"复制 {source_path} 到:\n输入目标路径:", title="复制文件")
+        dest_path = dialog.get_input()
+        if dest_path:
+            success, msg = self.file_cmds.copy(source_path, dest_path)
+            self._append_output(msg)
+            self._refresh_all()
+
+    def _mark_bad_block(self, block_num: int):
+        """标记坏块"""
+        if 3 <= block_num < 128 and self.fat.is_free(block_num):
             self.fat.mark_bad(block_num)
             self.disk.save()
             self._append_output(f"块 {block_num} 已标记为坏块")
             self._refresh_all()
 
-    def _clear_bad_block(self, block_num):
+    def _clear_bad_block(self, block_num: int):
+        """清除坏块"""
         if 3 <= block_num < 128:
             self.disk.set_fat_entry(block_num, 0)
             self.disk.save()
             self._append_output(f"块 {block_num} 已恢复为空闲")
             self._refresh_all()
 
-    def _refresh_tree(self):
-        """刷新目录树"""
-        self.tree_text.configure(state="normal")
-        self.tree_text.delete("1.0", "end")
-
-        def build_tree(path, indent=0):
-            lines = []
-            entries = self.dir_mgr.list_dir(path)
-
-            for entry in entries:
-                prefix = "  " * indent
-                icon = "📁" if entry.is_directory() else "📄"
-                name = entry.get_full_name()
-                lines.append(f"{prefix}{icon} {name}")
-
-                if entry.is_directory():
-                    subpath = f"{path}/{name}".replace("//", "/")
-                    lines.extend(build_tree(subpath, indent + 1))
-
-            return lines
-
-        lines = ["📁 / (根目录)"]
-        lines.extend(build_tree("/"))
-
-        self.tree_text.insert("1.0", "\n".join(lines))
-        self.tree_text.configure(state="disabled")
+    # ==================== 刷新逻辑 ====================
 
     def _refresh_open_files(self):
         """刷新已打开文件列表"""
-        self.open_files_text.configure(state="normal")
-        self.open_files_text.delete("1.0", "end")
-
         entries = self.oft.get_all_entries()
-        if not entries:
-            self.open_files_text.insert("1.0", "无打开的文件")
-        else:
-            for fd, entry in entries:
-                mode = "读" if entry.mode == 0 else "写"
-                line = f"[fd={fd}] {entry.path}\n  模式:{mode}, 长度:{entry.length}字节\n\n"
-                self.open_files_text.insert("end", line)
-
-        self.open_files_text.configure(state="disabled")
+        self.open_files_list.update(entries)
 
     def _refresh_all(self):
         """刷新所有视图"""
-        self._draw_disk_view()
-        self._refresh_tree()
+        self.disk_view.refresh()
+        self.file_tree.refresh()
         self._refresh_open_files()
-        self.current_dir_label.configure(text=f"当前目录: {self.dir_mgr.get_current_dir()}")
+        try:
+            self.current_dir_label.configure(text=f"当前目录: {self.dir_mgr.get_current_dir()}")
+        except:
+            pass  # 忽略初始化时的错误
 
-    def _append_output(self, text):
+    def _append_output(self, text: str):
         """添加输出到控制台"""
-        self.console_output.configure(state="normal")
-        self.console_output.insert("end", text + "\n")
-        self.console_output.see("end")
-        self.console_output.configure(state="disabled")
+        self.console.append_output(text)
 
-    def _execute_command(self, event=None):
-        """执行命令"""
-        command = self.command_entry.get().strip()
-        if not command:
-            return
+    # ==================== 命令执行 ====================
+    # (Rest of the file remains same, methods _run_command approx line 294 onwards)
 
-        self.command_entry.delete(0, "end")
-        self._append_output(f"> {command}")
-
-        # 解析并执行命令
-        result = self._run_command(command)
-        if result:
-            self._append_output(result)
-
-        self._refresh_all()
+    # ==================== 命令执行 ====================
 
     def _run_command(self, command_line: str) -> str:
         """运行命令"""
@@ -402,9 +384,7 @@ class MainWindow(ctk.CTk):
             elif cmd == "help":
                 success, msg = True, "md rd dir cd create delete open close read write type change format markbad clearbad pwd help"
             elif cmd == "clear":
-                self.console_output.configure(state="normal")
-                self.console_output.delete("1.0", "end")
-                self.console_output.configure(state="disabled")
+                self.console.clear()
                 return ""
             # 坏块管理命令
             elif cmd == "markbad":
@@ -441,12 +421,15 @@ class MainWindow(ctk.CTk):
             else:
                 success, msg = False, f"未知命令: {cmd}"
 
+            self._refresh_all()
             return msg
 
         except IndexError:
             return f"命令 {cmd} 缺少参数"
         except Exception as e:
             return f"执行错误: {str(e)}"
+
+    # ==================== 系统操作 ====================
 
     def _format_disk(self):
         """格式化磁盘"""
@@ -468,11 +451,10 @@ class MainWindow(ctk.CTk):
         if result:
             result = result.strip()
             if result.startswith("clear:"):
-                # 清除坏块
                 try:
                     block_num = int(result[6:])
                     if 3 <= block_num < 128:
-                        self.disk.set_fat_entry(block_num, 0)  # 设为空闲
+                        self.disk.set_fat_entry(block_num, 0)
                         self.disk.save()
                         self._append_output(f"块 {block_num} 已从坏块恢复为空闲")
                     else:
@@ -480,7 +462,6 @@ class MainWindow(ctk.CTk):
                 except ValueError:
                     self._append_output("无效的块号")
             else:
-                # 标记坏块
                 try:
                     block_num = int(result)
                     if 3 <= block_num < 128:

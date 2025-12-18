@@ -44,10 +44,8 @@ class DirCommands:
             return (False, f"目录或文件已存在: {abs_path}")
 
         # 创建目录
-        if self.dir_mgr.create_entry(abs_path, is_dir=True):
-            return (True, f"目录创建成功: {abs_path}")
-        else:
-            return (False, "创建目录失败，可能是磁盘空间不足或父目录不存在")
+        success, msg = self.dir_mgr.create_entry(abs_path, is_dir=True)
+        return (success, msg)
 
     def rd(self, path: str) -> Tuple[bool, str]:
         """
